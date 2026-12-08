@@ -61,14 +61,14 @@ class NetworkVideoFetcherTest {
         assertEquals(
             ByteWindow(
                 offset = 0,
-                length = WINDOW_BYTES,
+                length = HEAD_WINDOW_BYTES,
             ),
             plan[0],
         )
         assertEquals(
             ByteWindow(
-                offset = fileSize - WINDOW_BYTES,
-                length = WINDOW_BYTES,
+                offset = fileSize - TAIL_WINDOW_BYTES,
+                length = TAIL_WINDOW_BYTES,
             ),
             plan[2],
         )
@@ -77,9 +77,10 @@ class NetworkVideoFetcherTest {
             WINDOW_BYTES,
             plan[1].length,
         )
-        assertTrue(plan[1].offset >= WINDOW_BYTES)
-        assertTrue(plan[1].offset + plan[1].length <= fileSize - WINDOW_BYTES)
-        val expectedMid = (fileSize * FRAME_POSITION_FRACTION).toLong() - WINDOW_BYTES / 2
+        assertTrue(plan[1].offset >= HEAD_WINDOW_BYTES)
+        assertTrue(plan[1].offset + plan[1].length <= fileSize - TAIL_WINDOW_BYTES)
+        val expectedMid = ((fileSize * FRAME_POSITION_FRACTION).toLong() - WINDOW_BYTES / 2)
+            .coerceAtLeast(HEAD_WINDOW_BYTES)
         assertEquals(
             expectedMid,
             plan[1].offset,
@@ -174,6 +175,33 @@ class NetworkVideoFetcherTest {
     }
 
     @Test
+    fun `materialize terminates when the stream returns zero`() = runTest {
+        val fileSize = 100 * mb
+        val tempFile = File.createTempFile(
+            "nvt-test-",
+            ".tmp",
+        )
+
+        try {
+            // A stream that answers 0 once and then EOF must end the window copy,
+            // not spin the read loop forever (remaining never decreases on a 0 read).
+            materialize(
+                client = ZeroReadNetworkClient(),
+                path = "Movies/ep.mkv",
+                fileSize = fileSize,
+                tempFile = tempFile,
+            )
+
+            assertEquals(
+                fileSize,
+                tempFile.length(),
+            )
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
     fun `mime type follows the file extension`() {
         assertEquals(
             "video/mp4",
@@ -209,5 +237,37 @@ class NetworkVideoFetcherTest {
                 offset.toInt(),
                 bytes.size - offset.toInt(),
             )
+    }
+
+    /** A client whose streams answer 0 once and then EOF on every read. */
+    private class ZeroReadNetworkClient : NetworkClient {
+        override val rootPath: String = "/"
+
+        override suspend fun connect(): Result<Unit> = Result.success(Unit)
+
+        override suspend fun disconnect() {}
+
+        override fun isConnected(): Boolean = true
+
+        override suspend fun listFiles(path: String): Result<List<NetworkFile>> =
+            Result.success(emptyList())
+
+        override suspend fun fileSize(path: String): Long = -1
+
+        override suspend fun openStream(path: String, offset: Long): InputStream =
+            object : InputStream() {
+                private var zeroReturned = false
+
+                override fun read(): Int = -1
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    return if (!zeroReturned) {
+                        zeroReturned = true
+                        0
+                    } else {
+                        -1
+                    }
+                }
+            }
     }
 }

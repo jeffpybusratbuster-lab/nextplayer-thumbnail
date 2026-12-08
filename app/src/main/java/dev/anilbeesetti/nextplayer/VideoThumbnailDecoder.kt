@@ -27,6 +27,7 @@ import coil3.size.pxOrElse
 import coil3.toAndroidUri
 import coil3.util.component1
 import coil3.util.component2
+import dev.anilbeesetti.nextplayer.core.common.Logger
 import io.github.anilbeesetti.nextlib.mediainfo.MediaThumbnailRetriever
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -158,7 +159,15 @@ class VideoThumbnailDecoder(
                             firstFrame
                         }
                     }
-                } ?: throw IllegalStateException("Failed to get video thumbnail.")
+                } ?: run {
+                    Logger.logError(
+                        TAG,
+                        "No frame decoded from ${source.file()}: " +
+                            "both retrievers failed; a sparse network copy may lack " +
+                            "the container header or the frame bytes",
+                    )
+                    throw IllegalStateException("Failed to get video thumbnail.")
+                }
             }
         }
 
@@ -339,6 +348,10 @@ class VideoThumbnailDecoder(
 
         private fun isApplicable(mimeType: String?): Boolean =
             mimeType != null && mimeType.startsWith(prefix = "video/")
+    }
+
+    private companion object {
+        const val TAG = "VideoThumbnailDecoder"
     }
 }
 

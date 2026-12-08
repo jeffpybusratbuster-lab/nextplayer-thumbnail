@@ -9,6 +9,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
+import dev.anilbeesetti.nextplayer.core.common.Logger
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.coroutines.coroutineContext
@@ -69,11 +70,31 @@ class NetworkVideoFetcher(
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult? = semaphore.withPermit {
-        val connection = connectionResolver.connection(data.connectionId) ?: return@withPermit null
+        Logger.logDebug(
+            TAG,
+            "Fetching thumbnail for ${data.filePath} (${data.sizeBytes} bytes)",
+        )
+        val connection = connectionResolver.connection(data.connectionId)
+            ?: run {
+                Logger.logError(
+                    TAG,
+                    "No saved connection for id ${data.connectionId}; " +
+                        "cannot fetch ${data.filePath}",
+                )
+                return@withPermit null
+            }
         val client = clientFactory.create(connection)
         val tempFile = createTempFile(options.context)
         try {
-            if (client.connect().isFailure) return@withPermit null
+            val connectResult = client.connect()
+            if (connectResult.isFailure) {
+                Logger.logError(
+                    TAG,
+                    "Connect failed for ${data.filePath}: " +
+                        "${connectResult.exceptionOrNull()?.message}",
+                )
+                return@withPermit null
+            }
             val fileSize = data.sizeBytes.takeIf { it > 0 }
                 ?: client.fileSize(data.filePath)
             materialize(
@@ -81,6 +102,10 @@ class NetworkVideoFetcher(
                 data.filePath,
                 fileSize,
                 tempFile,
+            )
+            Logger.logDebug(
+                TAG,
+                "Materialized ${data.filePath} -> ${tempFile.length()} bytes",
             )
             SourceFetchResult(
                 source = ImageSource(
@@ -101,7 +126,11 @@ class NetworkVideoFetcher(
         } catch (e: CancellationException) {
             tempFile.delete()
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Logger.logError(
+                TAG,
+                "Fetch failed for ${data.filePath}: ${e.message}",
+            )
             tempFile.delete()
             null
         } finally {
@@ -130,6 +159,7 @@ class NetworkVideoFetcher(
 
     companion object {
         const val MAX_CONCURRENT_FETCHES = 2
+        const val TAG = "NetworkVideoFetcher"
     }
 }
 
@@ -167,8 +197,25 @@ internal data class ByteWindow(val offset: Long, val length: Long)
 /** Whole files up to this size are downloaded as-is; larger ones are fetched as windows. */
 internal const val FULL_DOWNLOAD_MAX_BYTES = 64L * 1024 * 1024
 
-/** Size of each window fetched from a large file (head, tail, and around the 33% frame). */
+/**
+ * Size of the head window fetched from a large file.
+ *
+ * The head must hold the container header, the `moov` atom when it sits first, and the first
+ * video samples: real-world files can push the first keyframe past a small window with a large
+ * header or leading metadata, and the retrievers cannot parse or decode anything without them.
+ */
+internal const val HEAD_WINDOW_BYTES = 32L * 1024 * 1024
+
+/** Size of the window fetched around the 33% frame position of a large file. */
 internal const val WINDOW_BYTES = 8L * 1024 * 1024
+
+/**
+ * Size of the tail window fetched from a large file.
+ *
+ * The tail must hold the `moov` atom when it sits last; long videos grow it past a small
+ * window, and without a complete `moov` the retrievers cannot open the file at all.
+ */
+internal const val TAIL_WINDOW_BYTES = 16L * 1024 * 1024
 
 /** Default thumbnail frame position (matches `ApplicationPreferences`); used as a byte fraction. */
 internal const val FRAME_POSITION_FRACTION = 0.33f
@@ -177,10 +224,11 @@ internal const val FRAME_POSITION_FRACTION = 0.33f
  * Which byte ranges of a remote file of [fileSize] bytes need to be present locally for the
  * thumbnail decoder to work.
  *
- * Small files are copied whole. Large files get the head (container header when it is first,
- * plus the first frames), the tail (container header when it is last), and a window around the
- * default 33% frame position — the byte offset of a frame tracks its time offset closely enough
- * for roughly constant-bitrate video. Unknown size ([fileSize] <= 0) can only offer the head.
+ * Small files are copied whole. Large files get a generous head (container header, `moov` when
+ * it is first, plus the first frames), the tail (`moov` when it is last), and a window around
+ * the default 33% frame position — the byte offset of a frame tracks its time offset closely
+ * enough for roughly constant-bitrate video. Unknown size ([fileSize] <= 0) can only offer
+ * the head.
  */
 internal fun materializationPlan(fileSize: Long): List<ByteWindow> {
     if (fileSize <= 0) {
@@ -203,15 +251,15 @@ internal fun materializationPlan(fileSize: Long): List<ByteWindow> {
     return listOf(
         ByteWindow(
             offset = 0,
+            length = HEAD_WINDOW_BYTES,
+        ),
+        ByteWindow(
+            offset = midOffset.coerceAtLeast(HEAD_WINDOW_BYTES),
             length = WINDOW_BYTES,
         ),
         ByteWindow(
-            offset = midOffset.coerceAtLeast(WINDOW_BYTES),
-            length = WINDOW_BYTES,
-        ),
-        ByteWindow(
-            offset = fileSize - WINDOW_BYTES,
-            length = WINDOW_BYTES,
+            offset = fileSize - TAIL_WINDOW_BYTES,
+            length = TAIL_WINDOW_BYTES,
         ),
     ).sortedBy { it.offset }
 }
@@ -251,7 +299,9 @@ internal suspend fun materialize(
                         0,
                         toRead,
                     )
-                    if (read == -1) break
+                    // -1 is EOF. A 0 must end the window too: the loop would spin
+                    // forever on it (remaining never decreases), and no bytes arrive.
+                    if (read <= 0) break
                     raf.write(
                         buffer,
                         0,
