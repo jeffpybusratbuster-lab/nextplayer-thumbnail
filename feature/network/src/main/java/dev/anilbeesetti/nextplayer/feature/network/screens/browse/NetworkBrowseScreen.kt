@@ -512,7 +512,10 @@ private fun NetworkFileThumbnail(
                 modifier = Modifier.fillMaxSize(fraction = 0.5f),
             )
             if (showThumbnail && connection != null) {
-                val videoSource = remember(file, connection) {
+                val videoSource = remember(
+                    file,
+                    connection,
+                ) {
                     NetworkVideoSource(
                         connectionId = connection.id,
                         filePath = file.path,
