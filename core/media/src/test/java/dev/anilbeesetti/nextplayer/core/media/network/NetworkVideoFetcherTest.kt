@@ -260,13 +260,12 @@ class NetworkVideoFetcherTest {
 
                 override fun read(): Int = -1
 
-                override fun read(b: ByteArray, off: Int, len: Int): Int =
-                    if (!zeroReturned) {
-                        zeroReturned = true
-                        0
-                    } else {
-                        -1
-                    }
+                override fun read(b: ByteArray, off: Int, len: Int): Int = if (!zeroReturned) {
+                    zeroReturned = true
+                    0
+                } else {
+                    -1
+                }
             }
     }
 }
