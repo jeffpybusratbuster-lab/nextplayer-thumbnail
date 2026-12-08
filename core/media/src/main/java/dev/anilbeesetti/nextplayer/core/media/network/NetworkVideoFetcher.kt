@@ -11,13 +11,13 @@ import coil3.key.Keyer
 import coil3.request.Options
 import java.io.File
 import java.io.RandomAccessFile
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
-import kotlin.coroutines.coroutineContext
 
 /**
  * Coil data for one network video's thumbnail.
@@ -76,7 +76,12 @@ class NetworkVideoFetcher(
             if (client.connect().isFailure) return@withPermit null
             val fileSize = data.sizeBytes.takeIf { it > 0 }
                 ?: client.fileSize(data.filePath)
-            materialize(client, data.filePath, fileSize, tempFile)
+            materialize(
+                client,
+                data.filePath,
+                fileSize,
+                tempFile,
+            )
             SourceFetchResult(
                 source = ImageSource(
                     file = tempFile.toOkioPath(),
@@ -140,8 +145,15 @@ private class DeleteTempFile(private val file: File) : AutoCloseable {
 }
 
 private fun createTempFile(context: Context): File {
-    val dir = File(context.cacheDir, "network-video-thumbnails").apply { mkdirs() }
-    return File.createTempFile("nvt-", ".tmp", dir)
+    val dir = File(
+        context.cacheDir,
+        "network-video-thumbnails",
+    ).apply { mkdirs() }
+    return File.createTempFile(
+        "nvt-",
+        ".tmp",
+        dir,
+    )
 }
 
 /**
@@ -171,15 +183,36 @@ internal const val FRAME_POSITION_FRACTION = 0.33f
  * for roughly constant-bitrate video. Unknown size ([fileSize] <= 0) can only offer the head.
  */
 internal fun materializationPlan(fileSize: Long): List<ByteWindow> {
-    if (fileSize <= 0) return listOf(ByteWindow(offset = 0, length = FULL_DOWNLOAD_MAX_BYTES))
+    if (fileSize <= 0) {
+        return listOf(
+            ByteWindow(
+                offset = 0,
+                length = FULL_DOWNLOAD_MAX_BYTES,
+            ),
+        )
+    }
     if (fileSize <= FULL_DOWNLOAD_MAX_BYTES) {
-        return listOf(ByteWindow(offset = 0, length = fileSize))
+        return listOf(
+            ByteWindow(
+                offset = 0,
+                length = fileSize,
+            ),
+        )
     }
     val midOffset = (fileSize * FRAME_POSITION_FRACTION).toLong() - WINDOW_BYTES / 2
     return listOf(
-        ByteWindow(offset = 0, length = WINDOW_BYTES),
-        ByteWindow(offset = midOffset.coerceAtLeast(WINDOW_BYTES), length = WINDOW_BYTES),
-        ByteWindow(offset = fileSize - WINDOW_BYTES, length = WINDOW_BYTES),
+        ByteWindow(
+            offset = 0,
+            length = WINDOW_BYTES,
+        ),
+        ByteWindow(
+            offset = midOffset.coerceAtLeast(WINDOW_BYTES),
+            length = WINDOW_BYTES,
+        ),
+        ByteWindow(
+            offset = fileSize - WINDOW_BYTES,
+            length = WINDOW_BYTES,
+        ),
     ).sortedBy { it.offset }
 }
 
@@ -194,19 +227,36 @@ internal suspend fun materialize(
     fileSize: Long,
     tempFile: File,
 ) {
-    RandomAccessFile(tempFile, "rw").use { raf ->
+    RandomAccessFile(
+        tempFile,
+        "rw",
+    ).use { raf ->
         if (fileSize > 0) raf.setLength(fileSize)
         for (window in materializationPlan(fileSize)) {
-            client.openStream(path, window.offset).use { input ->
+            client.openStream(
+                path,
+                window.offset,
+            ).use { input ->
                 raf.seek(window.offset)
                 var remaining = window.length
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (remaining > 0) {
                     coroutineContext.ensureActive()
-                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                    val read = input.read(buffer, 0, toRead)
+                    val toRead = minOf(
+                        buffer.size.toLong(),
+                        remaining,
+                    ).toInt()
+                    val read = input.read(
+                        buffer,
+                        0,
+                        toRead,
+                    )
                     if (read == -1) break
-                    raf.write(buffer, 0, read)
+                    raf.write(
+                        buffer,
+                        0,
+                        read,
+                    )
                     remaining -= read
                 }
             }
