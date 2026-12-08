@@ -385,15 +385,14 @@ class NetworkMediaDataSourceTest {
     private class OneByteAtATimeStream(private val delegate: InputStream) : InputStream() {
         override fun read(): Int = delegate.read()
 
-        override fun read(b: ByteArray, off: Int, len: Int): Int =
-            delegate.read(
-                b,
-                off,
-                minOf(
-                    len,
-                    1,
-                ),
-            )
+        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(
+            b,
+            off,
+            minOf(
+                len,
+                1,
+            ),
+        )
     }
 
     /** A client whose streams answer 0 once and then EOF on every read. */
