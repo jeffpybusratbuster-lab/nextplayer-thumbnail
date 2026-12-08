@@ -117,7 +117,7 @@ class NetworkVideoFetcherTest {
             }
             // A hole between the mid window and the tail reads as zero.
             val holeOffset = (50 * mb).toInt()
-            assertEquals(0, actual[holeOffset])
+            assertEquals(0.toByte(), actual[holeOffset])
         } finally {
             tempFile.delete()
         }
