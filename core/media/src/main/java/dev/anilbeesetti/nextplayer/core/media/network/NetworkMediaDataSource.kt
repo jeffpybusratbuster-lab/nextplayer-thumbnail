@@ -40,7 +40,12 @@ class NetworkMediaDataSource(
             if (stream == null || streamPosition != position) {
                 runCatching { stream?.close() }
                 stream = try {
-                    runBlocking { client.openStream(path, position) }
+                    runBlocking {
+                        client.openStream(
+                            path,
+                            position,
+                        )
+                    }
                 } catch (e: Exception) {
                     Logger.logError(
                         TAG,

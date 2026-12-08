@@ -29,14 +29,45 @@ class NetworkMediaDataSourceTest {
         )
 
         val first = ByteArray(10)
-        assertEquals(10, source.readAt(0, first, 0, 10))
-        assertArrayEquals(bytes.copyOfRange(0, 10), first)
+        assertEquals(
+            10,
+            source.readAt(
+                0,
+                first,
+                0,
+                10,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                0,
+                10,
+            ),
+            first,
+        )
 
         val second = ByteArray(10)
-        assertEquals(10, source.readAt(10, second, 0, 10))
-        assertArrayEquals(bytes.copyOfRange(10, 20), second)
+        assertEquals(
+            10,
+            source.readAt(
+                10,
+                second,
+                0,
+                10,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                10,
+                20,
+            ),
+            second,
+        )
 
-        assertEquals(listOf(0L), client.openedOffsets)
+        assertEquals(
+            listOf(0L),
+            client.openedOffsets,
+        )
         source.close()
     }
 
@@ -50,18 +81,67 @@ class NetworkMediaDataSourceTest {
         )
 
         val head = ByteArray(4)
-        assertEquals(4, source.readAt(0, head, 0, 4))
-        assertArrayEquals(bytes.copyOfRange(0, 4), head)
+        assertEquals(
+            4,
+            source.readAt(
+                0,
+                head,
+                0,
+                4,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                0,
+                4,
+            ),
+            head,
+        )
 
         val mid = ByteArray(4)
-        assertEquals(4, source.readAt(500, mid, 0, 4))
-        assertArrayEquals(bytes.copyOfRange(500, 504), mid)
+        assertEquals(
+            4,
+            source.readAt(
+                500,
+                mid,
+                0,
+                4,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                500,
+                504,
+            ),
+            mid,
+        )
 
         val headAgain = ByteArray(4)
-        assertEquals(4, source.readAt(0, headAgain, 0, 4))
-        assertArrayEquals(bytes.copyOfRange(0, 4), headAgain)
+        assertEquals(
+            4,
+            source.readAt(
+                0,
+                headAgain,
+                0,
+                4,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                0,
+                4,
+            ),
+            headAgain,
+        )
 
-        assertEquals(listOf(0L, 500L, 0L), client.openedOffsets)
+        assertEquals(
+            listOf(
+                0L,
+                500L,
+                0L,
+            ),
+            client.openedOffsets,
+        )
         source.close()
     }
 
@@ -74,9 +154,28 @@ class NetworkMediaDataSourceTest {
             size = bytes.size.toLong(),
         )
 
-        assertEquals(-1, source.readAt(bytes.size.toLong(), ByteArray(4), 0, 4))
-        assertEquals(-1, source.readAt(bytes.size + 100L, ByteArray(4), 0, 4))
-        assertEquals(emptyList<Long>(), client.openedOffsets)
+        assertEquals(
+            -1,
+            source.readAt(
+                bytes.size.toLong(),
+                ByteArray(4),
+                0,
+                4,
+            ),
+        )
+        assertEquals(
+            -1,
+            source.readAt(
+                bytes.size + 100L,
+                ByteArray(4),
+                0,
+                4,
+            ),
+        )
+        assertEquals(
+            emptyList<Long>(),
+            client.openedOffsets,
+        )
         source.close()
     }
 
@@ -90,10 +189,24 @@ class NetworkMediaDataSourceTest {
         )
 
         val tail = ByteArray(10)
-        assertEquals(5, source.readAt((bytes.size - 5).toLong(), tail, 0, 10))
+        assertEquals(
+            5,
+            source.readAt(
+                (bytes.size - 5).toLong(),
+                tail,
+                0,
+                10,
+            ),
+        )
         assertArrayEquals(
-            bytes.copyOfRange(bytes.size - 5, bytes.size),
-            tail.copyOfRange(0, 5),
+            bytes.copyOfRange(
+                bytes.size - 5,
+                bytes.size,
+            ),
+            tail.copyOfRange(
+                0,
+                5,
+            ),
         )
         source.close()
     }
@@ -108,17 +221,45 @@ class NetworkMediaDataSourceTest {
         )
 
         val head = ByteArray(10)
-        assertEquals(10, source.readAt(0, head, 0, 10))
-        assertArrayEquals(bytes.copyOfRange(0, 10), head)
+        assertEquals(
+            10,
+            source.readAt(
+                0,
+                head,
+                0,
+                10,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                0,
+                10,
+            ),
+            head,
+        )
 
-        assertEquals(-1, source.readAt(bytes.size.toLong(), ByteArray(4), 0, 4))
-        assertEquals(-1, source.getSize())
+        assertEquals(
+            -1,
+            source.readAt(
+                bytes.size.toLong(),
+                ByteArray(4),
+                0,
+                4,
+            ),
+        )
+        assertEquals(
+            -1,
+            source.getSize(),
+        )
         source.close()
     }
 
     @Test
     fun `short reads are filled up to the requested size`() {
-        val client = FakeNetworkClient(bytes, chunked = true)
+        val client = FakeNetworkClient(
+            bytes,
+            chunked = true,
+        )
         val source = NetworkMediaDataSource(
             client = client,
             path = "Movies/ep.mkv",
@@ -126,8 +267,22 @@ class NetworkMediaDataSourceTest {
         )
 
         val buffer = ByteArray(10)
-        assertEquals(10, source.readAt(0, buffer, 0, 10))
-        assertArrayEquals(bytes.copyOfRange(0, 10), buffer)
+        assertEquals(
+            10,
+            source.readAt(
+                0,
+                buffer,
+                0,
+                10,
+            ),
+        )
+        assertArrayEquals(
+            bytes.copyOfRange(
+                0,
+                10,
+            ),
+            buffer,
+        )
         source.close()
     }
 
@@ -140,7 +295,15 @@ class NetworkMediaDataSourceTest {
             size = 1000,
         )
 
-        assertEquals(-1, source.readAt(0, ByteArray(10), 0, 10))
+        assertEquals(
+            -1,
+            source.readAt(
+                0,
+                ByteArray(10),
+                0,
+                10,
+            ),
+        )
         source.close()
     }
 
@@ -154,8 +317,19 @@ class NetworkMediaDataSourceTest {
         )
         source.close()
 
-        assertEquals(-1, source.readAt(0, ByteArray(10), 0, 10))
-        assertEquals(emptyList<Long>(), client.openedOffsets)
+        assertEquals(
+            -1,
+            source.readAt(
+                0,
+                ByteArray(10),
+                0,
+                10,
+            ),
+        )
+        assertEquals(
+            emptyList<Long>(),
+            client.openedOffsets,
+        )
     }
 
     @Test
@@ -166,7 +340,10 @@ class NetworkMediaDataSourceTest {
             size = 1234,
         )
 
-        assertEquals(1234, source.getSize())
+        assertEquals(
+            1234,
+            source.getSize(),
+        )
         source.close()
     }
 
@@ -209,7 +386,14 @@ class NetworkMediaDataSourceTest {
         override fun read(): Int = delegate.read()
 
         override fun read(b: ByteArray, off: Int, len: Int): Int =
-            delegate.read(b, off, minOf(len, 1))
+            delegate.read(
+                b,
+                off,
+                minOf(
+                    len,
+                    1,
+                ),
+            )
     }
 
     /** A client whose streams answer 0 once and then EOF on every read. */
