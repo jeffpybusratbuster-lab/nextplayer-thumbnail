@@ -140,7 +140,9 @@ class VideoThumbnailDecoder(
                     if (embeddedPictureBitmap != null) return@use embeddedPictureBitmap
 
                     val videoDuration = runCatching {
-                        systemRetriever?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        systemRetriever?.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_DURATION,
+                        )
                             ?.toLongOrNull()?.takeIf { it > 0 }
                     }.getOrNull() ?: fallbackRetriever?.durationMillis ?: 0L
 
