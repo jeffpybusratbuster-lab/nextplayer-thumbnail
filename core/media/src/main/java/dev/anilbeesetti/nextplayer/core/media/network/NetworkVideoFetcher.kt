@@ -117,7 +117,7 @@ class NetworkVideoFetcher(
             Logger.logDebug(
                 TAG,
                 "Thumbnail for ${data.filePath} will be read by seeking " +
-                    "(${fileSize} bytes, no temp file)",
+                    "($fileSize bytes, no temp file)",
             )
             SourceFetchResult(
                 source = ImageSource(
