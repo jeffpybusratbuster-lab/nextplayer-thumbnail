@@ -28,6 +28,10 @@ import coil3.toAndroidUri
 import coil3.util.component1
 import coil3.util.component2
 import dev.anilbeesetti.nextplayer.core.common.Logger
+import dev.anilbeesetti.nextplayer.core.media.network.NetworkClientFactory
+import dev.anilbeesetti.nextplayer.core.media.network.NetworkConnectionResolver
+import dev.anilbeesetti.nextplayer.core.media.network.NetworkMediaDataSource
+import dev.anilbeesetti.nextplayer.core.media.network.NetworkVideoMetadata
 import io.github.anilbeesetti.nextlib.mediainfo.MediaThumbnailRetriever
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -38,6 +42,8 @@ class VideoThumbnailDecoder(
     private val options: Options,
     private val strategy: ThumbnailStrategy,
     private val diskCache: Lazy<DiskCache?>,
+    private val connectionResolver: NetworkConnectionResolver? = null,
+    private val clientFactory: NetworkClientFactory? = null,
 ) : Decoder {
 
     private val diskCacheKey: String
@@ -101,75 +107,78 @@ class VideoThumbnailDecoder(
             }
         }
 
-        // Cache miss OR cache insufficient: decode fresh thumbnail
-        val rawBitmap = MediaMetadataRetriever().use { nativeRetriever ->
-            MediaThumbnailRetriever().use { ffmpegRetriever ->
-                val systemRetriever = runCatching {
-                    nativeRetriever.apply { setDataSource(source = source) }
-                }.getOrNull()
-                val fallbackRetriever = try {
-                    ffmpegRetriever.setDataSource(source = source)
-                    ffmpegRetriever
-                } catch (_: IllegalArgumentException) {
-                    // Either reader can reject a source the other one supports.
-                    null
-                }
-
-                // First, try to get embedded picture (album art/metadata thumbnail)
-                val embeddedPicture =
-                    runCatching { systemRetriever?.embeddedPicture }.getOrNull()
-                        ?: fallbackRetriever?.getEmbeddedPicture()
-                val embeddedPictureBitmap = embeddedPicture?.let { pictureBytes ->
-                    BitmapFactory.decodeByteArray(
-                        pictureBytes,
-                        0,
-                        pictureBytes.size,
-                    )
-                }
-
-                if (embeddedPictureBitmap != null) return@use embeddedPictureBitmap
-
-                val videoDuration = runCatching {
-                    systemRetriever?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull()?.takeIf { it > 0 }
-                }.getOrNull() ?: fallbackRetriever?.durationMillis ?: 0L
-
-                fun frameAt(timeUs: Long): Bitmap? =
-                    runCatching { systemRetriever?.getFrameAtTime(timeUs) }.getOrNull()
-                        ?: fallbackRetriever?.getFrameAtTime(timeUs)
-
-                return@use when (strategy) {
-                    is ThumbnailStrategy.FirstFrame -> {
-                        frameAt(0)
+        // Cache miss OR cache insufficient: decode fresh thumbnail.
+        // Network videos are read by seeking through the client; local files
+        // are decoded from the file like before.
+        val networkMetadata = source.metadata as? NetworkVideoMetadata
+        val rawBitmap = networkMetadata?.let { decodeNetworkBitmap(it) }
+            ?: MediaMetadataRetriever().use { nativeRetriever ->
+                MediaThumbnailRetriever().use { ffmpegRetriever ->
+                    val systemRetriever = runCatching {
+                        nativeRetriever.apply { setDataSource(source = source) }
+                    }.getOrNull()
+                    val fallbackRetriever = try {
+                        ffmpegRetriever.setDataSource(source = source)
+                        ffmpegRetriever
+                    } catch (_: IllegalArgumentException) {
+                        // Either reader can reject a source the other one supports.
+                        null
                     }
 
-                    is ThumbnailStrategy.FrameAtPercentage -> {
-                        val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
-                        // A sparse network copy may not hold the percentage frame's data
-                        // (e.g. variable bitrate); the first frame beats no thumbnail.
-                        frameAt(timeUs) ?: frameAt(0)
+                    // First, try to get embedded picture (album art/metadata thumbnail)
+                    val embeddedPicture =
+                        runCatching { systemRetriever?.embeddedPicture }.getOrNull()
+                            ?: fallbackRetriever?.getEmbeddedPicture()
+                    val embeddedPictureBitmap = embeddedPicture?.let { pictureBytes ->
+                        BitmapFactory.decodeByteArray(
+                            pictureBytes,
+                            0,
+                            pictureBytes.size,
+                        )
                     }
 
-                    is ThumbnailStrategy.Hybrid -> {
-                        val firstFrame = frameAt(0)
-                        if (firstFrame == null || isSolidColor(bitmap = firstFrame)) {
-                            val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
-                            frameAt(timeUs)
-                        } else {
-                            firstFrame
+                    if (embeddedPictureBitmap != null) return@use embeddedPictureBitmap
+
+                    val videoDuration = runCatching {
+                        systemRetriever?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()?.takeIf { it > 0 }
+                    }.getOrNull() ?: fallbackRetriever?.durationMillis ?: 0L
+
+                    fun frameAt(timeUs: Long): Bitmap? =
+                        runCatching { systemRetriever?.getFrameAtTime(timeUs) }.getOrNull()
+                            ?: fallbackRetriever?.getFrameAtTime(timeUs)
+
+                    return@use when (strategy) {
+                        is ThumbnailStrategy.FirstFrame -> {
+                            frameAt(0)
                         }
+
+                        is ThumbnailStrategy.FrameAtPercentage -> {
+                            val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
+                            // The percentage frame may not exist (e.g. variable bitrate);
+                            // the first frame beats no thumbnail.
+                            frameAt(timeUs) ?: frameAt(0)
+                        }
+
+                        is ThumbnailStrategy.Hybrid -> {
+                            val firstFrame = frameAt(0)
+                            if (firstFrame == null || isSolidColor(bitmap = firstFrame)) {
+                                val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
+                                frameAt(timeUs)
+                            } else {
+                                firstFrame
+                            }
+                        }
+                    } ?: run {
+                        Logger.logError(
+                            TAG,
+                            "No frame decoded from ${source.file()}: " +
+                                "both retrievers failed",
+                        )
+                        throw IllegalStateException("Failed to get video thumbnail.")
                     }
-                } ?: run {
-                    Logger.logError(
-                        TAG,
-                        "No frame decoded from ${source.file()}: " +
-                            "both retrievers failed; a sparse network copy may lack " +
-                            "the container header or the frame bytes",
-                    )
-                    throw IllegalStateException("Failed to get video thumbnail.")
                 }
             }
-        }
 
         val srcWidth = rawBitmap.width
         val srcHeight = rawBitmap.height
@@ -197,6 +206,111 @@ class VideoThumbnailDecoder(
                 maxSize = options.maxBitmapSize,
             ) < 1.0,
         )
+    }
+
+    /**
+     * Decodes a thumbnail from a network video by seeking through the client.
+     *
+     * The retriever reads the container header and the frame bytes on demand through
+     * [NetworkMediaDataSource]; nothing is downloaded to a file. Only the framework
+     * retriever is used here: the ffmpeg retriever has no confirmed `MediaDataSource`
+     * path. The data source and the client are closed once the frame is decoded.
+     */
+    private suspend fun decodeNetworkBitmap(metadata: NetworkVideoMetadata): Bitmap {
+        val resolver = connectionResolver ?: run {
+            Logger.logError(
+                TAG,
+                "No connection resolver; cannot decode ${metadata.filePath}",
+            )
+            throw IllegalStateException("Failed to get video thumbnail.")
+        }
+        val factory = clientFactory ?: run {
+            Logger.logError(
+                TAG,
+                "No client factory; cannot decode ${metadata.filePath}",
+            )
+            throw IllegalStateException("Failed to get video thumbnail.")
+        }
+        val connection = resolver.connection(metadata.connectionId) ?: run {
+            Logger.logError(
+                TAG,
+                "No saved connection for id ${metadata.connectionId}; " +
+                    "cannot decode ${metadata.filePath}",
+            )
+            throw IllegalStateException("Failed to get video thumbnail.")
+        }
+        val client = factory.create(connection)
+        val connectResult = client.connect()
+        if (connectResult.isFailure) {
+            Logger.logError(
+                TAG,
+                "Connect failed for ${metadata.filePath}: " +
+                    "${connectResult.exceptionOrNull()?.message}",
+            )
+            runCatching { client.disconnect() }
+            throw IllegalStateException("Failed to get video thumbnail.")
+        }
+        val dataSource = NetworkMediaDataSource(
+            client = client,
+            path = metadata.filePath,
+            size = metadata.sizeBytes,
+        )
+        try {
+            return MediaMetadataRetriever().use { retriever ->
+                retriever.setDataSource(dataSource)
+                Logger.logDebug(
+                    TAG,
+                    "Reading thumbnail for ${metadata.filePath} by seeking",
+                )
+                val embeddedPicture = runCatching { retriever.embeddedPicture }.getOrNull()
+                val embeddedBitmap = embeddedPicture?.let { pictureBytes ->
+                    BitmapFactory.decodeByteArray(
+                        pictureBytes,
+                        0,
+                        pictureBytes.size,
+                    )
+                }
+                if (embeddedBitmap != null) return@use embeddedBitmap
+
+                val videoDuration = runCatching {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.takeIf { it > 0 }
+                }.getOrNull() ?: 0L
+
+                fun frameAt(timeUs: Long): Bitmap? =
+                    runCatching { retriever.getFrameAtTime(timeUs) }.getOrNull()
+
+                when (strategy) {
+                    is ThumbnailStrategy.FirstFrame -> {
+                        frameAt(0)
+                    }
+
+                    is ThumbnailStrategy.FrameAtPercentage -> {
+                        val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
+                        frameAt(timeUs) ?: frameAt(0)
+                    }
+
+                    is ThumbnailStrategy.Hybrid -> {
+                        val firstFrame = frameAt(0)
+                        if (firstFrame == null || isSolidColor(bitmap = firstFrame)) {
+                            val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
+                            frameAt(timeUs)
+                        } else {
+                            firstFrame
+                        }
+                    }
+                } ?: run {
+                    Logger.logError(
+                        TAG,
+                        "No frame decoded from ${metadata.filePath} via seek read",
+                    )
+                    throw IllegalStateException("Failed to get video thumbnail.")
+                }
+            }
+        } finally {
+            runCatching { dataSource.close() }
+            runCatching { client.disconnect() }
+        }
     }
 
     private fun MediaMetadataRetriever.setDataSource(source: ImageSource) {
@@ -331,7 +445,11 @@ class VideoThumbnailDecoder(
         )
     }
 
-    class Factory(private val thumbnailStrategy: () -> ThumbnailStrategy) : Decoder.Factory {
+    class Factory(
+        private val thumbnailStrategy: () -> ThumbnailStrategy,
+        private val connectionResolver: NetworkConnectionResolver? = null,
+        private val clientFactory: NetworkClientFactory? = null,
+    ) : Decoder.Factory {
         override fun create(
             result: SourceFetchResult,
             options: Options,
@@ -343,6 +461,8 @@ class VideoThumbnailDecoder(
                 options = options,
                 strategy = thumbnailStrategy(),
                 diskCache = lazy { imageLoader.diskCache },
+                connectionResolver = connectionResolver,
+                clientFactory = clientFactory,
             )
         }
 

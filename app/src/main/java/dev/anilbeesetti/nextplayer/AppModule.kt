@@ -68,9 +68,12 @@ class AppModule {
                             )
                         }
                     },
+                    connectionResolver = networkConnectionResolver,
+                    clientFactory = networkClientFactory,
                 ),
             )
-            // Fetches network videos as bounded sparse temp files for the decoder above.
+            // Resolves network videos for the decoder above, which reads the
+            // frame by seeking through the client instead of a temp file.
             add(
                 NetworkVideoFetcher.Factory(
                     connectionResolver = networkConnectionResolver,

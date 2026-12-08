@@ -11,10 +11,7 @@ import coil3.key.Keyer
 import coil3.request.Options
 import dev.anilbeesetti.nextplayer.core.common.Logger
 import java.io.File
-import java.io.RandomAccessFile
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okio.FileSystem
@@ -34,12 +31,23 @@ data class NetworkVideoSource(
     val sizeBytes: Long,
     val modifiedMillis: Long?,
 ) {
-    /** Stable across browses; changes when the file is replaced or its size changes. */
+    /**
+     * Stable across browses; changes when the file is replaced or its size changes.
+     *
+     * The `v2` marker invalidates thumbnails decoded from the old sparse temp files: those
+     * decodes stored green garbage frames under `v1` keys, and they must never be served again.
+     */
     fun diskCacheKey(): String =
-        "network-video-thumb:$connectionId:$filePath:$sizeBytes:${modifiedMillis ?: 0}"
+        "network-video-thumb:v2:$connectionId:$filePath:$sizeBytes:${modifiedMillis ?: 0}"
 }
 
-/** Metadata carried with the fetched source; the retrievers ignore it and read the file path. */
+/**
+ * Metadata carried with the fetched source.
+ *
+ * The decoder reads the video by seeking through the network client
+ * ([NetworkMediaDataSource]) instead of reading the file path: the source file is an empty
+ * placeholder, present only because Coil's [ImageSource] is file-based.
+ */
 class NetworkVideoMetadata(
     val connectionId: Long,
     val filePath: String,
@@ -48,18 +56,17 @@ class NetworkVideoMetadata(
 ) : ImageSource.Metadata()
 
 /**
- * Coil [Fetcher] that extracts a thumbnail from a video reached over SMB/FTP/SFTP/WebDAV.
+ * Coil [Fetcher] for thumbnails of videos reached over SMB/FTP/SFTP/WebDAV.
  *
- * The video itself is never streamed to the player for this: a bounded, sparse copy is
- * materialized in the app cache directory ([materialize]) and handed to the existing
- * `VideoThumbnailDecoder` as a plain file, so the framework and ffmpeg retrievers work exactly
- * like they do for local files. The copy is deleted when Coil closes the image source, and the
- * decoded JPEG lives on in Coil's disk cache under the request's disk cache key, so a folder is
- * only ever fetched once per video.
+ * The fetcher only resolves the connection and verifies the file exists with a known size. It
+ * downloads nothing: the [VideoThumbnailDecoder] reads the frame by seeking through a
+ * [NetworkMediaDataSource] backed by the same client, so no temp file is ever materialized and
+ * the app cache no longer grows with thumbnail downloads. The decoded JPEG lives on in Coil's
+ * disk cache under the request's disk cache key, so a folder is only ever read once per video.
  *
  * A fresh client is created per fetch and disconnected afterwards; the browse/playback client is
- * never touched. At most [MAX_CONCURRENT_FETCHES] downloads run at once, and scrolling away
- * cancels the copy.
+ * never touched. At most [MAX_CONCURRENT_FETCHES] fetches run at once, and scrolling away
+ * cancels the fetch.
  */
 class NetworkVideoFetcher(
     private val data: NetworkVideoSource,
@@ -84,7 +91,7 @@ class NetworkVideoFetcher(
                 return@withPermit null
             }
         val client = clientFactory.create(connection)
-        val tempFile = createTempFile(options.context)
+        val placeholder = createTempFile(options.context)
         try {
             val connectResult = client.connect()
             if (connectResult.isFailure) {
@@ -93,26 +100,31 @@ class NetworkVideoFetcher(
                     "Connect failed for ${data.filePath}: " +
                         "${connectResult.exceptionOrNull()?.message}",
                 )
+                placeholder.delete()
                 return@withPermit null
             }
             val fileSize = data.sizeBytes.takeIf { it > 0 }
                 ?: client.fileSize(data.filePath)
-            materialize(
-                client,
-                data.filePath,
-                fileSize,
-                tempFile,
-            )
+            if (fileSize <= 0) {
+                Logger.logError(
+                    TAG,
+                    "Cannot determine the size of ${data.filePath}; " +
+                        "seek reads need a known size",
+                )
+                placeholder.delete()
+                return@withPermit null
+            }
             Logger.logDebug(
                 TAG,
-                "Materialized ${data.filePath} -> ${tempFile.length()} bytes",
+                "Thumbnail for ${data.filePath} will be read by seeking " +
+                    "(${fileSize} bytes, no temp file)",
             )
             SourceFetchResult(
                 source = ImageSource(
-                    file = tempFile.toOkioPath(),
+                    file = placeholder.toOkioPath(),
                     fileSystem = FileSystem.SYSTEM,
                     diskCacheKey = options.diskCacheKey,
-                    closeable = DeleteTempFile(tempFile),
+                    closeable = DeleteTempFile(placeholder),
                     metadata = NetworkVideoMetadata(
                         connectionId = data.connectionId,
                         filePath = data.filePath,
@@ -124,14 +136,14 @@ class NetworkVideoFetcher(
                 dataSource = DataSource.NETWORK,
             )
         } catch (e: CancellationException) {
-            tempFile.delete()
+            placeholder.delete()
             throw e
         } catch (e: Exception) {
             Logger.logError(
                 TAG,
                 "Fetch failed for ${data.filePath}: ${e.message}",
             )
-            tempFile.delete()
+            placeholder.delete()
             null
         } finally {
             runCatching { client.disconnect() }
@@ -174,6 +186,11 @@ private class DeleteTempFile(private val file: File) : AutoCloseable {
     }
 }
 
+/**
+ * An empty placeholder file: Coil's [ImageSource] is file-based, so the fetch result needs a
+ * file even though the decoder never reads it — the frame comes from
+ * [NetworkMediaDataSource] instead. Zero bytes, deleted when Coil closes the image source.
+ */
 private fun createTempFile(context: Context): File {
     val dir = File(
         context.cacheDir,
@@ -184,132 +201,4 @@ private fun createTempFile(context: Context): File {
         ".tmp",
         dir,
     )
-}
-
-/**
- * A byte range to copy from the remote file into the sparse temp file.
- *
- * The temp file is created at the remote file's full length (when known) with unwritten regions
- * left as zeros, so a parser sees the right size and finds the container header wherever it is.
- */
-internal data class ByteWindow(val offset: Long, val length: Long)
-
-/** Whole files up to this size are downloaded as-is; larger ones are fetched as windows. */
-internal const val FULL_DOWNLOAD_MAX_BYTES = 64L * 1024 * 1024
-
-/**
- * Size of the head window fetched from a large file.
- *
- * The head must hold the container header, the `moov` atom when it sits first, and the first
- * video samples: real-world files can push the first keyframe past a small window with a large
- * header or leading metadata, and the retrievers cannot parse or decode anything without them.
- */
-internal const val HEAD_WINDOW_BYTES = 32L * 1024 * 1024
-
-/** Size of the window fetched around the 33% frame position of a large file. */
-internal const val WINDOW_BYTES = 8L * 1024 * 1024
-
-/**
- * Size of the tail window fetched from a large file.
- *
- * The tail must hold the `moov` atom when it sits last; long videos grow it past a small
- * window, and without a complete `moov` the retrievers cannot open the file at all.
- */
-internal const val TAIL_WINDOW_BYTES = 16L * 1024 * 1024
-
-/** Default thumbnail frame position (matches `ApplicationPreferences`); used as a byte fraction. */
-internal const val FRAME_POSITION_FRACTION = 0.33f
-
-/**
- * Which byte ranges of a remote file of [fileSize] bytes need to be present locally for the
- * thumbnail decoder to work.
- *
- * Small files are copied whole. Large files get a generous head (container header, `moov` when
- * it is first, plus the first frames), the tail (`moov` when it is last), and a window around
- * the default 33% frame position — the byte offset of a frame tracks its time offset closely
- * enough for roughly constant-bitrate video. Unknown size ([fileSize] <= 0) can only offer
- * the head.
- */
-internal fun materializationPlan(fileSize: Long): List<ByteWindow> {
-    if (fileSize <= 0) {
-        return listOf(
-            ByteWindow(
-                offset = 0,
-                length = FULL_DOWNLOAD_MAX_BYTES,
-            ),
-        )
-    }
-    if (fileSize <= FULL_DOWNLOAD_MAX_BYTES) {
-        return listOf(
-            ByteWindow(
-                offset = 0,
-                length = fileSize,
-            ),
-        )
-    }
-    val midOffset = (fileSize * FRAME_POSITION_FRACTION).toLong() - WINDOW_BYTES / 2
-    return listOf(
-        ByteWindow(
-            offset = 0,
-            length = HEAD_WINDOW_BYTES,
-        ),
-        ByteWindow(
-            offset = midOffset.coerceAtLeast(HEAD_WINDOW_BYTES),
-            length = WINDOW_BYTES,
-        ),
-        ByteWindow(
-            offset = fileSize - TAIL_WINDOW_BYTES,
-            length = TAIL_WINDOW_BYTES,
-        ),
-    ).sortedBy { it.offset }
-}
-
-/**
- * Writes the ranges from [materializationPlan] into [tempFile], each at its true offset.
- * The file is pre-sized to [fileSize] when known so parsers see the real length; gaps stay zero.
- * Throws on I/O failure; the caller deletes the temp file.
- */
-internal suspend fun materialize(
-    client: NetworkClient,
-    path: String,
-    fileSize: Long,
-    tempFile: File,
-) {
-    RandomAccessFile(
-        tempFile,
-        "rw",
-    ).use { raf ->
-        if (fileSize > 0) raf.setLength(fileSize)
-        for (window in materializationPlan(fileSize)) {
-            client.openStream(
-                path,
-                window.offset,
-            ).use { input ->
-                raf.seek(window.offset)
-                var remaining = window.length
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (remaining > 0) {
-                    coroutineContext.ensureActive()
-                    val toRead = minOf(
-                        buffer.size.toLong(),
-                        remaining,
-                    ).toInt()
-                    val read = input.read(
-                        buffer,
-                        0,
-                        toRead,
-                    )
-                    // -1 is EOF. A 0 must end the window too: the loop would spin
-                    // forever on it (remaining never decreases), and no bytes arrive.
-                    if (read <= 0) break
-                    raf.write(
-                        buffer,
-                        0,
-                        read,
-                    )
-                    remaining -= read
-                }
-            }
-        }
-    }
 }
