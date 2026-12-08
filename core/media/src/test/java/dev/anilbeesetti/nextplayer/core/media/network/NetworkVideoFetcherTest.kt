@@ -24,14 +24,27 @@ class NetworkVideoFetcherTest {
     @Test
     fun `small file is copied whole`() {
         val plan = materializationPlan(fileSize = 10 * mb)
-        assertEquals(listOf(ByteWindow(offset = 0, length = 10 * mb)), plan)
+        assertEquals(
+            listOf(
+                ByteWindow(
+                    offset = 0,
+                    length = 10 * mb,
+                ),
+            ),
+            plan,
+        )
     }
 
     @Test
     fun `file at the full-download limit is copied whole`() {
         val plan = materializationPlan(fileSize = FULL_DOWNLOAD_MAX_BYTES)
         assertEquals(
-            listOf(ByteWindow(offset = 0, length = FULL_DOWNLOAD_MAX_BYTES)),
+            listOf(
+                ByteWindow(
+                    offset = 0,
+                    length = FULL_DOWNLOAD_MAX_BYTES,
+                ),
+            ),
             plan,
         )
     }
@@ -41,28 +54,56 @@ class NetworkVideoFetcherTest {
         val fileSize = 100 * mb
         val plan = materializationPlan(fileSize = fileSize)
 
-        assertEquals(3, plan.size)
-        assertEquals(ByteWindow(offset = 0, length = WINDOW_BYTES), plan[0])
         assertEquals(
-            ByteWindow(offset = fileSize - WINDOW_BYTES, length = WINDOW_BYTES),
+            3,
+            plan.size,
+        )
+        assertEquals(
+            ByteWindow(
+                offset = 0,
+                length = WINDOW_BYTES,
+            ),
+            plan[0],
+        )
+        assertEquals(
+            ByteWindow(
+                offset = fileSize - WINDOW_BYTES,
+                length = WINDOW_BYTES,
+            ),
             plan[2],
         )
         // Mid window: 8 MB around the 33% frame position, after the head, before the tail.
-        assertEquals(WINDOW_BYTES, plan[1].length)
+        assertEquals(
+            WINDOW_BYTES,
+            plan[1].length,
+        )
         assertTrue(plan[1].offset >= WINDOW_BYTES)
         assertTrue(plan[1].offset + plan[1].length <= fileSize - WINDOW_BYTES)
         val expectedMid = (fileSize * FRAME_POSITION_FRACTION).toLong() - WINDOW_BYTES / 2
-        assertEquals(expectedMid, plan[1].offset)
+        assertEquals(
+            expectedMid,
+            plan[1].offset,
+        )
     }
 
     @Test
     fun `unknown size can only offer the head`() {
         assertEquals(
-            listOf(ByteWindow(offset = 0, length = FULL_DOWNLOAD_MAX_BYTES)),
+            listOf(
+                ByteWindow(
+                    offset = 0,
+                    length = FULL_DOWNLOAD_MAX_BYTES,
+                ),
+            ),
             materializationPlan(fileSize = 0),
         )
         assertEquals(
-            listOf(ByteWindow(offset = 0, length = FULL_DOWNLOAD_MAX_BYTES)),
+            listOf(
+                ByteWindow(
+                    offset = 0,
+                    length = FULL_DOWNLOAD_MAX_BYTES,
+                ),
+            ),
             materializationPlan(fileSize = -1),
         )
     }
@@ -93,7 +134,10 @@ class NetworkVideoFetcherTest {
     fun `materialize writes windows at their true offsets and leaves holes zero`() = runTest {
         val fileSize = 100 * mb
         val bytes = ByteArray(fileSize.toInt()) { index -> (index % 251).toByte() }
-        val tempFile = File.createTempFile("nvt-test-", ".tmp")
+        val tempFile = File.createTempFile(
+            "nvt-test-",
+            ".tmp",
+        )
 
         try {
             materialize(
@@ -103,7 +147,10 @@ class NetworkVideoFetcherTest {
                 tempFile = tempFile,
             )
 
-            assertEquals(fileSize, tempFile.length())
+            assertEquals(
+                fileSize,
+                tempFile.length(),
+            )
             val actual = tempFile.readBytes()
             val plan = materializationPlan(fileSize)
             for (window in plan) {
@@ -117,7 +164,10 @@ class NetworkVideoFetcherTest {
             }
             // A hole between the mid window and the tail reads as zero.
             val holeOffset = (50 * mb).toInt()
-            assertEquals(0.toByte(), actual[holeOffset])
+            assertEquals(
+                0.toByte(),
+                actual[holeOffset],
+            )
         } finally {
             tempFile.delete()
         }
@@ -125,9 +175,18 @@ class NetworkVideoFetcherTest {
 
     @Test
     fun `mime type follows the file extension`() {
-        assertEquals("video/mp4", networkVideoMimeType("clip.mp4"))
-        assertEquals("video/x-matroska", networkVideoMimeType("clip.mkv"))
-        assertEquals("video/*", networkVideoMimeType("clip.unknown"))
+        assertEquals(
+            "video/mp4",
+            networkVideoMimeType("clip.mp4"),
+        )
+        assertEquals(
+            "video/x-matroska",
+            networkVideoMimeType("clip.mkv"),
+        )
+        assertEquals(
+            "video/*",
+            networkVideoMimeType("clip.unknown"),
+        )
     }
 
     private class FakeNetworkClient(private val bytes: ByteArray) : NetworkClient {
@@ -145,6 +204,10 @@ class NetworkVideoFetcherTest {
         override suspend fun fileSize(path: String): Long = bytes.size.toLong()
 
         override suspend fun openStream(path: String, offset: Long): InputStream =
-            ByteArrayInputStream(bytes, offset.toInt(), bytes.size - offset.toInt())
+            ByteArrayInputStream(
+                bytes,
+                offset.toInt(),
+                bytes.size - offset.toInt(),
+            )
     }
 }
